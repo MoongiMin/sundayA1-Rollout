@@ -1,4 +1,9 @@
-# Sunday A1 — R25 Jetson rollout
+# Sunday A1 — Jetson rollout
+
+The selected experimental R26 checkpoint600 and LSM6DSV16X adapter are
+prepared in [`docs/R26_JETSON.md`](docs/R26_JETSON.md). R26 has not been
+released for hardware use. The existing R25 instructions below remain the
+archived BNO055 path.
 
 Runnable R25 live-policy and recorded-simulation playback package for our Sunday A1 robot. This snapshot preserves the **latest manually captured Home, confirmed motor IDs and direction signs** used in the November 11 rollout. The November 12 A1-limit-interpolated Home experiment was rejected and is **not active**.
 

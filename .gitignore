@@ -6,6 +6,7 @@ __pycache__/
 *.mp4
 *.gif
 config.confirmed.json
+r26_imu.json
 board_ports.json
 manual_calibration/
 assets/
