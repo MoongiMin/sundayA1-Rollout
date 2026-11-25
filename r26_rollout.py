@@ -284,6 +284,8 @@ def run(args):
         return
     if not 0 < args.seconds <= 10 or not 0 <= args.delay <= 60:
         raise ValueError("seconds must be (0,10] and delay must be 0..60")
+    if args.forward_speed not in (0.06, 0.12, 0.20):
+        raise ValueError("forward speed must be one of 0.06, 0.12, 0.20 m/s")
     motor_output = args.mode == "run"
     if not args.suspended_fixed_base:
         raise ValueError("Live R26 modes require the suspended fixed-base assumption")
@@ -325,6 +327,8 @@ def run(args):
                 "initial_gravity_body": first_imu["gravity"],
                 "body_velocity_source": "suspended fixed-base zero assumption",
                 "arm_references_rad": [0.0] * 10,
+                "requested_command": args.command,
+                "requested_forward_speed_m_s": args.forward_speed if args.command == "forward" else 0.0,
             }) + "\n")
             for remaining in range(args.delay, 0, -1):
                 print(f"Starts in {remaining}s; Ctrl+C cancels", flush=True)
@@ -339,15 +343,25 @@ def run(args):
                 buses.torque(True)
             history = R26History()
             history.command[:] = 0
-            history.advance_command({"stop": (0, 0, 0), "forward": (0.06, 0, 0)}[args.command])
+            requested = (args.forward_speed, 0, 0) if args.command == "forward" else (0, 0, 0)
+            history.advance_command(requested)
             filtered = [JOINT_CONTRACT["joints"][n]["reference_angle_rad"] for n in ACTION_NAMES]
             previous_action = [0.0] * 22
             previous_q = previous_time = None
+            previous_goals = None
             start = time.monotonic()
             steps = 0
             while time.monotonic() - start < args.seconds:
                 cycle = time.monotonic()
                 ticks = buses.read()
+                if motor_output and previous_goals is not None:
+                    tracking_lag, lag_board, lag_id = max(
+                        (abs(ticks[board][mid] - previous_goals[board][mid]), board, mid)
+                        for board in BOARDS for mid in previous_goals[board]
+                    )
+                    if tracking_lag > 220:
+                        raise ValueError(f"{lag_board} ID {lag_id} tracking lag "
+                                         f"{tracking_lag} ticks exceeds 220")
                 now = time.monotonic()
                 q = joint_radians(ticks)
                 sample = imu.sample()
@@ -368,6 +382,7 @@ def run(args):
                 goals = goal_ticks(desired)
                 if motor_output:
                     buses.write(goals)
+                    previous_goals = goals
                 log.write(json.dumps({
                     "t": now - start,
                     "motor_output": motor_output,
@@ -382,7 +397,7 @@ def run(args):
                 steps += 1
                 previous_q, previous_time = q, now
                 filtered, previous_action = desired, clipped
-                history.advance_command({"stop": (0, 0, 0), "forward": (0.06, 0, 0)}[args.command])
+                history.advance_command(requested)
                 time.sleep(max(0.0, 0.02 - (time.monotonic() - cycle)))
             print(f"R26_{args.mode.upper()}_COMPLETE steps={steps} motor_output={motor_output}")
             print(f"Log: {log_path}")
@@ -409,6 +424,8 @@ def main():
     parser.add_argument("--seconds", type=float, default=2.0)
     parser.add_argument("--delay", type=int, default=5)
     parser.add_argument("--command", choices=("stop", "forward"), default="stop")
+    parser.add_argument("--forward-speed", type=float, default=0.06,
+                        help="Forward command in m/s: 0.06, 0.12, or 0.20")
     parser.add_argument("--log")
     parser.add_argument("--suspended-fixed-base", action="store_true")
     parser.add_argument("--enable-motors", action="store_true")

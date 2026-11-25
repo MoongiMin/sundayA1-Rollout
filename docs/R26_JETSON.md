@@ -111,9 +111,23 @@ python r26_rollout.py run --imu-config r26_imu.json \
   --acknowledge-experimental --accept-captured-home
 ```
 
-`--command forward` requests only `0.06 m/s` in this first runner. It is a
-separate later test, after stop and tracking logs are reviewed. The runner
+`--command forward` defaults to `0.06 m/s`; `--forward-speed` explicitly selects
+`0.06`, `0.12`, or `0.20 m/s`. Motor mode aborts if a measured joint trails its
+previous commanded goal by more than 220 encoder ticks. The runner
 does not estimate body speed, validate physical Home alignment, or prove
 ground-contact stability. The R25 contract's joint IDs, signs, captured Home,
 action scales and soft limits are reused because the selected R26 actor's
 model and nominal hashes match them.
+
+After the two-second forward test, a six-second suspended `0.06 m/s` test
+completed 299 cycles, then the robot was returned to Home with all 22 torques
+OFF. Its Jetson log is `r26_run_1795553529583447966.jsonl`. A subsequent
+`0.20 m/s` attempt failed while enabling one arm motor, before policy output;
+all torques were confirmed OFF and read-only checks then passed. One bounded
+retry reached 0.20 m/s, but stopped at 4.5 seconds when the right knee's
+goal-to-encoder lag exceeded 220 ticks. The logged target reversed repeatedly
+by roughly 250 ticks over 0.3 seconds, with the measured knee following later.
+This is a tracking-limit observation, not proof of a blocked joint. Its log is
+`r26_run_1795553687789032362.jsonl`. The final low-speed Home return succeeded;
+all 22 joints remained within 65 ticks after torque OFF. No further 0.20 m/s
+motor test should be inferred as validated from these attempts.
