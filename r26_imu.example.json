@@ -1,0 +1,11 @@
+{
+  "bus": 7,
+  "address": 107,
+  "sensor_to_body_matrix": [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1]
+  ],
+  "mount_verified": false,
+  "expected_initial_gravity_body": null
+}
