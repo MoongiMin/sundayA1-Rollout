@@ -131,3 +131,43 @@ This is a tracking-limit observation, not proof of a blocked joint. Its log is
 `r26_run_1795553687789032362.jsonl`. The final low-speed Home return succeeded;
 all 22 joints remained within 65 ticks after torque OFF. No further 0.20 m/s
 motor test should be inferred as validated from these attempts.
+
+## November 29 offline tracking change
+
+Moon's published `r25_rollout.py` applies the same action clipping, 0.30 target
+filter, per-joint 4 rad/s slew and model soft limits used in R26 training. Its
+separate `rollout.py` contains an optional `follow_measured_targets` governor.
+The R26 runner now offers `--adaptive-tracking`, adapting that rule to all 22
+measured joints: advancing goals slow after 55 ticks of lag, stop advancing at
+132 ticks, and still abort above 220 ticks or after one second without useful
+measured progress. Retreat toward the measured position remains allowed. The
+option is **off by default** until a supervised experiment is approved. The
+runner logs raw action saturation, requested targets outside soft limits,
+ungoverned versus governed goals, gait phase and tracking state.
+
+All 12 leg action ranges are contained within the model soft limits, even at
+raw action magnitude 1. The right knee raw action near the earlier 0.20 m/s
+abort was about 0.46; its goal changed direction faster than its measured
+encoder could follow. Widening angle limits does not address that observation.
+The governor aims to keep motor goals closer to actual positions; it does not
+guarantee 45 mm foot clearance or 0.20 m/s walking. No motor test has been run
+with this new option. Use `--adaptive-tracking` only after the next lab test is
+separately confirmed by the operator.
+
+The published Moon runtime writes motor goal position and torque enable, but
+does not write the servo's stored min/max angle, maximum torque, goal speed,
+acceleration or PID registers. The actual device register values remain
+unknown until read from the robot. FEETECH's
+[STS memory table](https://ftservo.github.io/ftservo-wiki/reference/parameter/memory-sts/)
+documents those addresses. After the Jetson reconnects, the read-only audit
+below will report each servo's stored angle range and whether it covers every
+target reachable from the R26 action scale. It requires all torque to be OFF
+and never writes a motor register.
+
+```bash
+python r26_servo_audit.py --output r26_servo_audit.json
+```
+
+This offline code change and audit script have not been uploaded to Jetson or
+run on real hardware. The next motor experiment still requires operator
+confirmation and a review of the audit and current supported pose.

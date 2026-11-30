@@ -20,6 +20,7 @@ from r25_rollout import (
     BOARDS,
     Buses,
     CONTRACT as JOINT_CONTRACT,
+    RAD_PER_TICK,
     R25History,
     goal_ticks,
     joint_radians,
@@ -270,6 +271,62 @@ def shaped_targets(raw, previous):
     return clipped, desired
 
 
+def target_limit_diagnostics(raw):
+    """Report whether the policy requested saturation or a soft-limit target."""
+    clipped = np.clip(np.asarray(raw, dtype=float), -1.0, 1.0)
+    saturated = []
+    beyond_soft = []
+    for index, name in enumerate(ACTION_NAMES):
+        if name not in LEG_NAMES:
+            continue  # The ten raw arm actions are retained in history but never actuated.
+        joint = JOINT_CONTRACT["joints"][name]
+        lo, hi = JOINT_CONTRACT["soft_joint_limits_rad"][name]
+        scaled = joint["reference_angle_rad"] + clipped[index] * JOINT_CONTRACT["action_scales_rad"][name]
+        if abs(raw[index]) >= 1.0:
+            saturated.append(name)
+        if scaled < lo or scaled > hi:
+            beyond_soft.append(name)
+    return {"raw_action_saturated": saturated, "scaled_target_beyond_soft_limit": beyond_soft}
+
+
+def follow_measured_targets(requested, previous, measured, memory, now, hard_ticks=220):
+    """Moon's lag-aware target governor adapted to the 22-joint R26 contract."""
+    hard = hard_ticks * RAD_PER_TICK
+    slow, hold = 0.25 * hard, 0.60 * hard
+    limited, details = [], {}
+    for name, target, old in zip(ACTION_NAMES, requested, previous):
+        actual = measured[name]
+        if not all(math.isfinite(value) for value in (target, old, actual)):
+            raise ValueError(f"{name}: nonfinite tracking input")
+        error = old - actual
+        gap = abs(error)
+        if gap > hard:
+            raise ValueError(f"{name}: measured lag {gap / RAD_PER_TICK:.1f} ticks exceeds {hard_ticks}")
+        delta = target - old
+        advancing = delta * error > 0
+        scale = max(0.0, min(1.0, (hold - gap) / (hold - slow))) if advancing else 1.0
+        candidate = old + delta * scale
+        if advancing:
+            candidate = old + math.copysign(min(abs(candidate - old), max(0.0, hold - gap)), delta)
+        if gap >= slow:
+            entry = memory.get(name)
+            direction = 1 if error > 0 else -1
+            if entry is None or entry["direction"] != direction:
+                entry = {"time": now, "position": actual, "direction": direction}
+                memory[name] = entry
+            if (actual - entry["position"]) * direction >= 0.005:
+                entry.update(time=now, position=actual)
+            elif now - entry["time"] >= 1.0:
+                raise TimeoutError(f"{name}: no measured progress toward held target for 1s")
+        else:
+            memory.pop(name, None)
+        details[name] = {"state": "waiting" if advancing and scale == 0 else
+                         "slowing" if scale < 1 else "following",
+                         "lag_ticks": gap / RAD_PER_TICK, "advance_scale": scale}
+        limited.append(candidate)
+    return limited, details
+
+
 def run(args):
     validate_contract()
     actor = Actor()
@@ -279,6 +336,7 @@ def run(args):
             "actor_shape": [510, 22],
             "hardware_release": False,
             "motor_output": False,
+            "adaptive_tracking_available": True,
             "body_velocity_source": "suspended fixed-base assumption for live modes",
         }, indent=2))
         return
@@ -329,6 +387,7 @@ def run(args):
                 "arm_references_rad": [0.0] * 10,
                 "requested_command": args.command,
                 "requested_forward_speed_m_s": args.forward_speed if args.command == "forward" else 0.0,
+                "adaptive_tracking": motor_output and args.adaptive_tracking,
             }) + "\n")
             for remaining in range(args.delay, 0, -1):
                 print(f"Starts in {remaining}s; Ctrl+C cancels", flush=True)
@@ -349,11 +408,13 @@ def run(args):
             previous_action = [0.0] * 22
             previous_q = previous_time = None
             previous_goals = None
+            tracking_memory = {}
             start = time.monotonic()
             steps = 0
             while time.monotonic() - start < args.seconds:
                 cycle = time.monotonic()
                 ticks = buses.read()
+                tracking_lag = None
                 if motor_output and previous_goals is not None:
                     tracking_lag, lag_board, lag_id = max(
                         (abs(ticks[board][mid] - previous_goals[board][mid]), board, mid)
@@ -379,6 +440,12 @@ def run(args):
                 observation = history.push(q, dq, sample, previous_action, sample["yaw"])
                 raw = actor(observation)
                 clipped, desired = shaped_targets(raw, filtered)
+                requested_goals = goal_ticks(desired)
+                tracking_detail = {}
+                if motor_output and args.adaptive_tracking:
+                    desired, tracking_detail = follow_measured_targets(
+                        desired, filtered, q, tracking_memory, time.monotonic()
+                    )
                 goals = goal_ticks(desired)
                 if motor_output:
                     buses.write(goals)
@@ -390,8 +457,14 @@ def run(args):
                     "imu": sample,
                     "observation_dim": len(observation),
                     "raw_action": raw,
+                    "target_limit_diagnostics": target_limit_diagnostics(raw),
+                    "requested_goal_ticks": requested_goals,
                     "candidate_goal_ticks": goals,
+                    "tracking_governor": tracking_detail,
+                    "tracking_lag_ticks": tracking_lag,
                     "command": history.command.tolist(),
+                    "gait_phase": float(history.gait_phase),
+                    "motion_gate": float(history.gate),
                     "cycle_s": time.monotonic() - cycle,
                 }) + "\n")
                 steps += 1
@@ -426,6 +499,8 @@ def main():
     parser.add_argument("--command", choices=("stop", "forward"), default="stop")
     parser.add_argument("--forward-speed", type=float, default=0.06,
                         help="Forward command in m/s: 0.06, 0.12, or 0.20")
+    parser.add_argument("--adaptive-tracking", action="store_true",
+                        help="Slow targets when encoders lag, using Moon's bounded tracking rule")
     parser.add_argument("--log")
     parser.add_argument("--suspended-fixed-base", action="store_true")
     parser.add_argument("--enable-motors", action="store_true")
